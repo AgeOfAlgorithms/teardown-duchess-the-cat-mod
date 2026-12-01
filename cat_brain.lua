@@ -2076,11 +2076,88 @@ local function dogTick()
 end
 
 -- ---- each fixed step
+-- ---- the spawn menu (the user, 2026-12-01: "spawning duchess should teleport her to the spot"). spawn.txt lists
+-- prefab/spawn_duchess.xml, a marker body (tag duchessspawn) that looks like her standing. The game's spawn menu
+-- (data/script/spawn.lua) first spawns a local PREVIEW following the camera, its shapes' collision filter at layer 0
+-- (in single player it is in the server's scene too: left alone), then on the click the real one (layer 1) 2-8 m ahead
+-- of the spawner's camera. There is only one Duchess: the HOST's marker moves her there (alive, or back from the dead),
+-- facing the host; anyone else's is deleted. The spawner isn't passed to us: the player whose camera ray the marker
+-- sits on (as Mochi's MochiSpawner; spawn.lua takes the tool away while placing, which counts too)
+CFG.spawnReach = 14                      -- m along the camera ray: the spawn menu places at 2-8 m (+ the radius)
+
+local function isPreview(b)
+	local shapes = GetBodyShapes(b) or {}
+	if #shapes == 0 then return true end
+	for _, sh in ipairs(shapes) do
+		local ok, layer = pcall(GetShapeCollisionFilter, sh)
+		if ok and layer == 0 then return true end
+	end
+	return false
+end
+
+function PudSpawner(mid)
+	local ps = players()
+	if #ps == 1 then return ps[1] end
+	local best, bs = nil, 1e9
+	for _, p in ipairs(ps) do
+		if alive(p) then
+			local okC, cam = pcall(GetPlayerCameraTransform, p)
+			local okT, tool = pcall(GetPlayerTool, p)
+			for _, c in ipairs({okC and cam or GetPlayerEyeTransform(p), GetPlayerEyeTransform(p)}) do
+				local dir = TransformToParentVec(c, Vec(0, 0, -1))
+				local v = VecSub(mid, c.pos)
+				local along = VecDot(v, dir)
+				local perp = VecLength(VecSub(v, VecScale(dir, along)))
+				local room = 1.0 + along * 0.08
+				if along > 0.3 and along < CFG.spawnReach and perp < room then
+					local sc = perp / room - ((okT and tool == "none") and 0.5 or 0)
+					if sc < bs then best, bs = p, sc end
+				end
+			end
+		end
+	end
+	return best
+end
+
+-- (each step, once she has started) the real markers placed since: the host's moves her there, the rest are deleted
+local function markersTick()
+	local M = PUD
+	local ok, list = pcall(FindBodies, "duchessspawn", true)
+	for _, b in ipairs(ok and type(list) == "table" and list or {}) do
+		if IsHandleValid(b) and not isPreview(b) then
+			local mid = bodyMid(b)
+			local host = hostPlayer()
+			if host and PudSpawner(mid) == host then
+				filter()
+				QueryRejectBody(b)
+				local hit, d = QueryRaycast(VecAdd(mid, Vec(0, 0.3, 0)), Vec(0, -1, 0), 12, 0.08)
+				local pos = Vec(mid[1], hit and (mid[2] + 0.3 - d - 0.08) or mid[2], mid[3])
+				if M.dead then respawn() end
+				wake(false)
+				M.pos = pos
+				M.yaw = yawTo(pos, feet(host))
+				M.vy, M.speed, M.stuckT, M.wetT = 0, 0, 0, 0
+				M.path, M.pathPts, M.leap, M.pounce, M.flee, M.activity = nil, nil, nil, nil, nil, nil
+				M.act, M.queue = nil, {}
+				setMode("free")
+				queueAct("shake")
+				M.look, M.lookUntil = host, now() + 3
+				M.movedN = (M.movedN or 0) + 1
+				event("moved", nameOf(host) .. " just picked you up and put you down somewhere else. How undignified.")
+			else
+				M.refusedN = (M.refusedN or 0) + 1
+			end
+			Delete(b)
+		end
+	end
+end
+
 function PudServerUpdate(dt)
 	local M = PUD
 	if not M then return end
 	if not claimTick() then return end
 	if not M.started then if not start() then return end end
+	markersTick()
 	actTick()
 	if M.dead then
 		M.speed = 0
