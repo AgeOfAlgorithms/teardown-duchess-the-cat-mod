@@ -27,7 +27,8 @@ local CFG = {
 	turn = 480,                            -- deg/s
 	followNear = 1.6, followFar = 3.5,
 	comeStop = 0.9,
-	catchUp = 45, stuckFor = 4.0,
+	stuckFor = 4.0,
+	outFallSpeed = 20, outProbe = 500,     -- out of the map: falling faster than this (m/s) with nothing within outProbe m below
 	publish = 0.05, agentEvery = 0.5, speakEvery = 40, noteFor = 90,
 	stepUp = 0.38, gravity = 10,
 	leapUp = 2.1,                          -- m: the highest ledge she jumps onto
@@ -201,6 +202,17 @@ local function spotNear(p, back)
 		if g and not wet(Vec(q[1], g, q[3])) then return Vec(q[1], g, q[3]) end
 	end
 	return VecCopy(t.pos)
+end
+
+-- a dry spot on the ground r m from a point (an animal, a ball): 8 directions round it, else the point itself
+local function spotAround(pos, r)
+	for i = 0, 7 do
+		local a = i * math.pi / 4
+		local x, z = pos[1] + math.sin(a) * r, pos[3] + math.cos(a) * r
+		local g = groundAt(x, pos[2] + 0.5, z)
+		if g and not wet(Vec(x, g, z)) then return Vec(x, g, z) end
+	end
+	return VecCopy(pos)
 end
 
 -- ---- other agents (any mod's AI characters: Mochi above all), from Proximity Comms' registry: where each is (its .at),
@@ -2013,10 +2025,26 @@ local function rescue(dt, goalPos)
 		if stuck then M.flee.to, M.stuckT = nil, 0 end
 		return
 	end
-	if (far > CFG.catchUp and M.mode ~= "stay" and not M.asleep) or stuck or M.pos[2] < feet(who)[2] - 60 then
-		M.pos = spotNear(who, 1.6)
+	-- no catch-up when her people are far away (the user, 2026-12-01: a player's cat kept appearing by them while they
+	-- drove or flew away); she appears by them only when stuck, or out of the map: falling (2 s or more) with nothing
+	-- at all under her
+	local out = false
+	if not M.grounded and not M.swim and not M.leap and M.vy < -CFG.outFallSpeed then
+		filter()
+		out = not QueryRaycast(M.pos, Vec(0, -1, 0), CFG.outProbe, 0.1)
+	end
+	if stuck or out then
+		-- (the user, 2026-12-01) stuck on her way to an animal or a ball: by that, not by a player
+		local T = M.target
+		local tp = stuck and T and not T.p and targetPos(T)
+		if tp then
+			M.pos = spotAround(tp, 1.0)
+			M.yaw = yawTo(M.pos, tp)
+		else
+			M.pos = spotNear(who, 1.6)
+			M.yaw = yawTo(M.pos, feet(who))
+		end
 		M.vy, M.speed, M.stuckT, M.path, M.leap = 0, 0, 0, nil, nil
-		M.yaw = yawTo(M.pos, feet(who))
 	end
 end
 
